@@ -1,18 +1,21 @@
-import { useEffect, useState } from 'react'
-import { apiListUsers, apiCreateUser, apiUpdateUser, apiDeleteUser } from '../api.js'
+import { useEffect, useState, type FormEvent } from 'react'
+import { apiListUsers, apiCreateUser, apiUpdateUser, apiDeleteUser, errorMessage } from '../api'
+import type { UserCreateRequest, UserListItem, UserRole } from '../types'
+
+interface CreateUserForm extends Required<Pick<UserCreateRequest, 'username' | 'password' | 'nickname' | 'role'>> {}
 
 export default function UsersPanel() {
-  const [users, setUsers] = useState([])
+  const [users, setUsers] = useState<UserListItem[]>([])
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
 
-  const [form, setForm] = useState({ username: '', password: '', nickname: '', role: 'doctor' })
+  const [form, setForm] = useState<CreateUserForm>({ username: '', password: '', nickname: '', role: 'doctor' })
   const [creating, setCreating] = useState(false)
 
-  const refresh = () => apiListUsers().then(setUsers).catch((e) => setError(e.message))
+  const refresh = () => apiListUsers().then(setUsers).catch((e) => setError(errorMessage(e)))
   useEffect(() => { refresh() }, [])
 
-  const create = async (e) => {
+  const create = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
     setCreating(true); setError(''); setMessage('')
     try {
@@ -21,27 +24,29 @@ export default function UsersPanel() {
       setForm({ username: '', password: '', nickname: '', role: 'doctor' })
       refresh()
     } catch (err) {
-      setError(err.message)
+      setError(errorMessage(err))
     } finally {
       setCreating(false)
     }
   }
 
-  const toggleActive = async (user) => {
+  const toggleActive = async (user: UserListItem) => {
     try {
       await apiUpdateUser(user.id, { nickname: user.nickname, role: user.role, is_active: !user.is_active, password: '' })
       refresh()
-    } catch (err) { setError(err.message) }
+    } catch (err) { setError(errorMessage(err)) }
   }
 
-  const remove = async (user) => {
+  const remove = async (user: UserListItem) => {
     if (!window.confirm(`确认删除用户 ${user.username}？`)) return
     try {
       await apiDeleteUser(user.id)
       setMessage(`用户 ${user.username} 已删除`)
       refresh()
-    } catch (err) { setError(err.message) }
+    } catch (err) { setError(errorMessage(err)) }
   }
+
+  const updateRole = (role: UserRole) => setForm({ ...form, role })
 
   return (
     <div className="layout-cols-form">
@@ -60,7 +65,7 @@ export default function UsersPanel() {
             </label>
             <label className="field">角色
               <span className="control">
-                <select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}>
+                <select value={form.role} onChange={(e) => updateRole(e.target.value as UserRole)}>
                   <option value="doctor">医生</option>
                   <option value="admin">管理员</option>
                 </select>

@@ -1,13 +1,19 @@
-import { useState } from 'react'
-import { apiLogin } from '../api.js'
+import { useState, type FormEvent } from 'react'
+import { apiLogin, errorMessage } from '../api'
+import NetworkBackground from '../components/NetworkBackground'
+import type { UserInfo } from '../types'
 
-export default function Login({ onLogin }) {
+interface LoginProps {
+  onLogin: (user: UserInfo) => void
+}
+
+export default function Login({ onLogin }: LoginProps) {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
 
-  const submit = async (e) => {
+  const submit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
     setError('')
     setLoading(true)
@@ -15,7 +21,7 @@ export default function Login({ onLogin }) {
       const user = await apiLogin(username, password)
       onLogin(user)
     } catch (err) {
-      setError(err.message)
+      setError(errorMessage(err))
     } finally {
       setLoading(false)
     }
@@ -23,6 +29,7 @@ export default function Login({ onLogin }) {
 
   return (
     <div className="login-wrap">
+      <NetworkBackground className="login-network" />
       <form className="login-card" onSubmit={submit}>
         <h1>MediRAG</h1>
         <div className="sub">智慧医疗辅助诊疗平台 · RAG 增强的多 Agent 诊疗</div>

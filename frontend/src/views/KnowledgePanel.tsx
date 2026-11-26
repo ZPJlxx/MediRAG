@@ -4,33 +4,35 @@ import {
   apiUploadKnowledge,
   apiDeleteKnowledge,
   apiSearchKnowledge,
-} from '../api.js'
+  errorMessage,
+} from '../api'
+import type { Citation, KnowledgeFile, RetrievalRuntimeStatus } from '../types'
 
 export default function KnowledgePanel() {
-  const [files, setFiles] = useState([])
-  const [runtime, setRuntime] = useState(null)
+  const [files, setFiles] = useState<KnowledgeFile[]>([])
+  const [runtime, setRuntime] = useState<RetrievalRuntimeStatus | null>(null)
   const [ragEnabled, setRagEnabled] = useState(true)
   const [uploading, setUploading] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
-  const fileInput = useRef(null)
+  const fileInput = useRef<HTMLInputElement | null>(null)
 
   // 检索测试
   const [query, setQuery] = useState('')
   const [searching, setSearching] = useState(false)
-  const [results, setResults] = useState(null)
+  const [results, setResults] = useState<Citation[] | null>(null)
 
   const refresh = () => {
     apiListKnowledge().then((data) => {
       setFiles(data.files || [])
       setRuntime(data.runtime)
       setRagEnabled(data.rag_enabled)
-    }).catch((e) => setError(e.message))
+    }).catch((e) => setError(errorMessage(e)))
   }
 
   useEffect(() => { refresh() }, [])
 
-  const upload = async (file) => {
+  const upload = async (file?: File) => {
     if (!file) return
     setUploading(true)
     setError(''); setMessage('')
@@ -39,21 +41,21 @@ export default function KnowledgePanel() {
       setMessage(`《${file.name}》上传成功，首次检索时会自动构建索引`)
       refresh()
     } catch (err) {
-      setError(err.message)
+      setError(errorMessage(err))
     } finally {
       setUploading(false)
       if (fileInput.current) fileInput.current.value = ''
     }
   }
 
-  const remove = async (filename) => {
+  const remove = async (filename: string) => {
     if (!window.confirm(`确认删除《${filename}》？向量索引将一并清除。`)) return
     try {
       await apiDeleteKnowledge(filename)
       setMessage(`《${filename}》已删除`)
       refresh()
     } catch (err) {
-      setError(err.message)
+      setError(errorMessage(err))
     }
   }
 
@@ -65,7 +67,7 @@ export default function KnowledgePanel() {
       const data = await apiSearchKnowledge(query.trim(), 5)
       setResults(data.results)
     } catch (err) {
-      setError(err.message)
+      setError(errorMessage(err))
     } finally {
       setSearching(false)
     }
@@ -109,7 +111,7 @@ export default function KnowledgePanel() {
                     <td><button className="btn small danger" onClick={() => remove(f.filename)}>删除</button></td>
                   </tr>
                 ))}
-                {!files.length && <tr><td colSpan="4" className="muted">知识库为空，上传文档后 AI 诊疗将获得证据支撑</td></tr>}
+                {!files.length && <tr><td colSpan={4} className="muted">知识库为空，上传文档后 AI 诊疗将获得证据支撑</td></tr>}
               </tbody>
             </table>
           </div>
@@ -135,7 +137,7 @@ export default function KnowledgePanel() {
             <div className="mt12">
               {results.length === 0 && <div className="muted">未检索到相关内容</div>}
               {results.map((c, i) => (
-                <div key={i} className="citation-item">
+                <div key={`${c.source}-${c.location}-${i}`} className="citation-item">
                   <div className="cite-head">
                     <span className="cite-ref">[{i + 1}]</span>
                     <span>《{c.source}》</span>

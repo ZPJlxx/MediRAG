@@ -109,15 +109,21 @@ label.field .control { margin-top: 4px; display: block; }
 .error-text { color: var(--danger); font-size: 13px; margin: 8px 0; }
 .ok-text { color: var(--success); font-size: 13px; margin: 8px 0; }
 
-/* ---------- 登录页 ---------- */
-.login-wrap { min-height: 100vh; display: flex; align-items: center; justify-content: center;
-  background: linear-gradient(135deg, #0e7a8a 0%, #16a3b6 60%, #7fd4de 100%); }
-.login-card { background: #fff; border-radius: 14px; padding: 36px; width: 380px; box-shadow: 0 12px 40px rgba(0,0,0,0.18); }
+/* ---------- 登录页：深青绿渐变 + 浅色粒子网络 + 毛玻璃卡片 ---------- */
+.login-wrap { position: relative; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+  background: linear-gradient(135deg, #06323c 0%, #0b5f6e 45%, #0e7a8a 75%, #16a3b6 100%); }
+.login-network { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.login-card { position: relative; z-index: 1; width: 400px; padding: 36px; border-radius: 18px;
+  background: rgba(255, 255, 255, 0.86); border: 1px solid rgba(255, 255, 255, 0.65);
+  backdrop-filter: blur(20px) saturate(1.3); -webkit-backdrop-filter: blur(20px) saturate(1.3);
+  box-shadow: 0 24px 60px rgba(4, 40, 48, 0.28); }
 .login-card h1 { font-size: 22px; color: var(--primary-dark); margin-bottom: 4px; }
-.login-card .sub { color: var(--text-light); font-size: 13px; margin-bottom: 24px; }
-.login-card .demo { margin-top: 16px; font-size: 12px; color: var(--text-light); background: #f4f7f9; padding: 8px 10px; border-radius: 6px; }
+/* 卡片半透明后底色偏青，次要文字用更深的灰蓝保证对比度 */
+.login-card .sub { color: #3f525b; font-size: 13px; margin-bottom: 24px; }
+.login-card label.field { color: #3f525b; }
+.login-card .demo { margin-top: 16px; font-size: 12px; color: #3f525b; background: rgba(10, 92, 104, 0.06); padding: 8px 10px; border-radius: 6px; }
 .login-card .patient-entry { display: block; margin-top: 12px; text-align: center; font-size: 13px;
-  color: var(--primary); text-decoration: none; padding: 8px; border: 1px dashed var(--primary); border-radius: 8px; }
+  color: var(--primary-dark); text-decoration: none; padding: 8px; border: 1px dashed var(--primary); border-radius: 8px; }
 .login-card .patient-entry:hover { background: #e8f4f6; }
 
 /* ---------- 状态徽标 / 步骤 ---------- */

@@ -5,21 +5,12 @@
 
 ## 项目简介
 
-MediRAG 是三个项目整合二次创新的成果：
-
-| 来源项目 | 提供的核心能力 |
-|---|---|
-| **MediAgent-LLM**（医疗多Agent） | LangGraph 诊疗工作流骨架、`interrupt()/Command(resume=)` 人机协同（等化验结果）、全链路审计 |
-| **general-doc-qa-assistant**（文档问答） | 三路混合检索（向量+BM25+关键词打分/RRF融合/重排）、证据位置标签（页码/行号/章节）、防幻觉设计 |
-| **Enterprise-Knowledge-Rag-Agent**（企业知识库） | 用户/角色体系与管理后台形态（本次重写为 JWT + bcrypt 安全版） |
-
 **核心创新点**：
 1. **证据可溯源的医疗 AI**——诊断/治疗建议强制携带 `citations`（来源文件 + 位置 + 原文片段），LLM 只能引用检索提供的编号，无法编造出处
 2. **RAG 注入多 Agent 工作流**——症状/诊断/治疗三个 Agent 各自构造检索查询（症状描述→疾病名+症状→主诊断+鉴别诊断），参考资料块注入 Prompt
 3. **鉴别假设并行核验（Send fan-out / map-reduce）**——诊断前对 Top-3 鉴别假设各派生一个独立核验 Agent **并行执行**（同一超步分发，`Annotated[list, operator.add]` reducer 聚合），对照患者症状、化验结果与知识库分别打支持度分，榜单注入诊断 Agent 综合裁决——即医疗领域的 second opinion（第二意见）机制；主流程保持固定 DAG 以确保可审计（每次核验调用均落 `agent_session_his`）
 4. **检查点持久化的人机协同（两个 interrupt 实例）**——SqliteSaver 替代内存检查点，化验结果回填可跨进程恢复工作流；同一机制复用于「主诉追问澄清」：症状描述模糊（如"喉咙不舒服"）时，充分性检查 Agent 按五维度（部位/持续时间/性质程度/诱因缓解/伴随症状）判定信息缺口并生成 3~5 个追问，工作流 `interrupt()` 暂停等待医生补答，`Command(resume=...)` 恢复后补充问答合并进症状描述再分析（限 1 轮，防无限追问）
 5. **患者端意图识别聊天**——免登录 `#/chat` 入口的"智慧医疗诊疗聊天"：规则快路径（急症红旗词零延迟短路 + 纯问候直达）+ LLM 结构化分类（低温/固定枚举/JSON Schema）+ 失败兜底 consult 的三级意图识别范式，四路分流（闲聊轻量回应/健康咨询 RAG 答疑/症状问诊科普+就医引导严禁诊断/急症固定警示文案不经 LLM），复用与医生端同一套引用防编造链路，会话与消息（含意图标签）全量落库审计
-6. **修复并增强了三个源项目的已知缺陷**（详见下文"修复清单"）
 
 ## 架构
 
@@ -146,23 +137,6 @@ python -m app.eval.ab_compare       # A/B：RAG 开 vs 关（证据引用数 / �
 | A/B 诊断确定性 | RAG 90.1 vs 无 RAG 86.1 | 同上 |
 | A/B CMB 诊断一致率 | 23.1%（两组同） | 口径严格：需 LLM 措辞与标准答案字面匹配；知识库暂未覆盖 CMB 外科领域，该指标当前主要反映难度基线 |
 | **CmedqaRetrieval 基准**（公开，可对外引用） | 消融四组（200 查询×1 万段）：①v3 纯混合 recall@5=49.5%/MRR=0.386；②v3+rerank **75.0%/0.633**；③bge-m3 纯混合 38.5%/0.307；④bge-m3+rerank 47.0%/0.430 | 结论：**rerank 是最大杠杆（+25.5pt）**；bge-m3 经硅基流动无指令前缀调用在本基准弱于 v3（该基准段落多为短问句、m3 的长文档优势发挥不出且缺 query 指令前缀），生产保持 DashScope v3 + gte-rerank-v2 组合 |
-
-## 对源项目缺陷的修复清单
-
-| 源项目缺陷 | MediRAG 修复 |
-|---|---|
-| MediAgent：过敏史写死 `[]`，禁忌检查形同虚设 | 过敏史随问诊记录入库并传入治疗 Agent，程序化双向匹配核对 + Prompt 约束 |
-| MediAgent：状态接口写死 `"running"` | 数据库状态机 + 检查点快照合成真实状态 |
-| MediAgent：MemorySaver 重启即失效 | SqliteSaver 持久化检查点，thread_id 落库 |
-| MediAgent：同步 SDK 阻塞事件循环 | 路由层 `asyncio.to_thread` |
-| MediAgent：Pydantic v1 写法 | 迁移 v2（`field_validator` / `model_dump`） |
-| MediAgent：硬校验"≥5种疾病"导致整体失败 | 放宽为 ≥1，数量要求由提示词约束 |
-| doc-qa：BM25 中文按空格分词失效 | jieba 分词预处理 |
-| doc-qa：无删除知识库能力 | 删除联动清理文件/向量库/缓存 |
-| doc-qa：会话仅内存 | 审计与结果全部落库 |
-| Enterprise-RAG：明文密码、每请求带密码 | bcrypt 哈希 + JWT Bearer 鉴权 |
-| Enterprise-RAG：DB 配置硬编码 5 处 | 统一 `app/core/config.py`（pydantic-settings） |
-| Enterprise-RAG：3后端+3前端进程割裂 | 单 FastAPI + 单 React |
 
 ## 算法服务接口（v1）
 

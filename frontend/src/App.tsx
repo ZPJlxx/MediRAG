@@ -1,14 +1,22 @@
 import { useEffect, useState } from 'react'
-import Login from './views/Login.jsx'
-import Workspace from './views/Workspace.jsx'
-import KnowledgePanel from './views/KnowledgePanel.jsx'
-import UsersPanel from './views/UsersPanel.jsx'
-import PatientChat from './views/PatientChat.jsx'
-import { currentUser, apiLogout } from './api.js'
+import Login from './views/Login'
+import Workspace from './views/Workspace'
+import KnowledgePanel from './views/KnowledgePanel'
+import UsersPanel from './views/UsersPanel'
+import PatientChat from './views/PatientChat'
+import { currentUser, apiLogout } from './api'
+import type { UserInfo } from './types'
+
+type TabKey = 'workspace' | 'knowledge' | 'users'
+
+interface TabItem {
+  key: TabKey
+  label: string
+}
 
 export default function App() {
-  const [user, setUser] = useState(currentUser())
-  const [tab, setTab] = useState('workspace')
+  const [user, setUser] = useState<UserInfo | null>(currentUser())
+  const [tab, setTab] = useState<TabKey>('workspace')
   // 患者端免登录入口：#/chat 直接进入聊天界面（不经过医生登录）。
   // hash 是响应式的：登录页点「患者快速咨询」改 hash 也要切页面，故监听 hashchange。
   const [patientMode, setPatientMode] = useState(
@@ -28,10 +36,10 @@ export default function App() {
     return <Login onLogin={setUser} />
   }
 
-  const tabs = [
+  const tabs: TabItem[] = [
     { key: 'workspace', label: '🩺 诊疗工作台' },
     { key: 'knowledge', label: '📚 医学知识库' },
-    ...(user.role === 'admin' ? [{ key: 'users', label: '👤 用户管理' }] : []),
+    ...(user.role === 'admin' ? [{ key: 'users' as const, label: '👤 用户管理' }] : []),
   ]
 
   return (
@@ -56,7 +64,7 @@ export default function App() {
       </div>
 
       <div className="main">
-        {tab === 'workspace' && <Workspace user={user} />}
+        {tab === 'workspace' && <Workspace />}
         {tab === 'knowledge' && <KnowledgePanel />}
         {tab === 'users' && <UsersPanel />}
       </div>

@@ -1,18 +1,37 @@
-import { useEffect, useRef, useState } from 'react'
-import { apiPatientChat, apiPatientChatHistory, apiPatientSessions } from '../api.js'
-import Citations from '../components/Citations.jsx'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { apiPatientChat, apiPatientChatHistory, apiPatientSessions, errorMessage } from '../api'
+import Citations from '../components/Citations'
 import robotAvatar from '../assets/robot.png'
 import userAvatar from '../assets/zpj_user.png'
+import type { Citation, KnownPatientIntent, PatientChatMessage, PatientChatSessionSummary, PatientIntent } from '../types'
+
+interface IntentBadge {
+  label: string
+  cls: string
+}
+
+interface ChatUiMessage {
+  role: 'user' | 'assistant'
+  content: string
+  intent?: PatientIntent | ''
+  intentLabel?: string
+  byRule?: boolean
+  citations?: Citation[]
+  disclaimer?: string
+  emergency?: boolean
+  error?: boolean
+  welcome?: boolean
+}
 
 // 意图徽章配色（与后端 INTENT_LABELS 对应）
-const INTENT_BADGES = {
+const INTENT_BADGES: Record<KnownPatientIntent, IntentBadge> = {
   chitchat: { label: '闲聊', cls: 'intent-chitchat' },
   consult: { label: '健康咨询', cls: 'intent-consult' },
   inquiry: { label: '症状问诊', cls: 'intent-inquiry' },
   emergency: { label: '急症警示', cls: 'intent-emergency' },
 }
 
-const WELCOME = {
+const WELCOME: ChatUiMessage = {
   role: 'assistant',
   content: '您好，我是智慧医疗诊疗助手 👋\n\n您可以问我：\n· 健康知识：如「二甲双胍是什么药」「高血压的诊断标准」\n· 身体不适：如「最近老是头晕怎么回事」，我会帮您分析并建议就诊科室\n\n⚠️ 紧急情况（胸痛、呼吸困难、大出血等）请直接拨打 120！',
   intent: '',
@@ -22,31 +41,49 @@ const WELCOME = {
 
 const DISCLAIMER_TEXT = '本回复由 AI 助手生成，仅供健康科普参考，不能替代执业医师的诊断和治疗建议。'
 
-// 本浏览器开过的会话台账（localStorage，最近在前，上限 10 个；跨浏览器不共享——免登录下的隐私边界）
-const loadSessionLedger = () => {
-  try { return JSON.parse(localStorage.getItem('medirag_patient_sessions') || '[]') } catch { return [] }
+function isKnownIntent(intent: PatientIntent | '' | undefined): intent is KnownPatientIntent {
+  return intent === 'chitchat' || intent === 'consult' || intent === 'inquiry' || intent === 'emergency'
 }
-const saveSessionLedger = (list) =>
+
+// 本浏览器开过的会话台账（localStorage，最近在前，上限 10 个；跨浏览器不共享——免登录下的隐私边界）
+const loadSessionLedger = (): string[] => {
+  try {
+    const parsed = JSON.parse(localStorage.getItem('medirag_patient_sessions') || '[]') as unknown
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : []
+  } catch { return [] }
+}
+const saveSessionLedger = (list: string[]) =>
   localStorage.setItem('medirag_patient_sessions', JSON.stringify(list.slice(0, 10)))
-const rememberSession = (sid) => {
+const rememberSession = (sid: string) => {
   if (!sid) return
   const list = [sid, ...loadSessionLedger().filter((s) => s !== sid)]
   saveSessionLedger(list)
 }
 
+function toUiMessage(message: PatientChatMessage): ChatUiMessage {
+  const role = message.role === 'user' ? 'user' : 'assistant'
+  return {
+    role,
+    content: message.content,
+    intent: role === 'user' ? message.intent : '',
+    citations: message.citations || [],
+    ...(role === 'assistant' ? { disclaimer: DISCLAIMER_TEXT } : {}),
+  }
+}
+
 export default function PatientChat() {
-  const [messages, setMessages] = useState([WELCOME])
+  const [messages, setMessages] = useState<ChatUiMessage[]>([WELCOME])
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
   const [loadingHistory, setLoadingHistory] = useState(true)
-  const [sessionsPanel, setSessionsPanel] = useState(null) // null=关，[]/=面板数据
-  const listRef = useRef(null)
+  const [sessionsPanel, setSessionsPanel] = useState<PatientChatSessionSummary[] | null>(null) // null=关，[]/=面板数据
+  const listRef = useRef<HTMLDivElement | null>(null)
   const [sessionId, setSessionId] = useState(
     () => localStorage.getItem('medirag_patient_session') || ''
   )
 
   // 拉取某个会话的消息并渲染（挂载恢复 / 历史面板切换共用）
-  const loadSessionMessages = (sid) => {
+  const loadSessionMessages = (sid: string) => {
     if (!sid) {
       setMessages([WELCOME])
       setLoadingHistory(false)
@@ -55,13 +92,7 @@ export default function PatientChat() {
     setLoadingHistory(true)
     apiPatientChatHistory(sid)
       .then((resp) => {
-        const history = (resp.messages || []).map((m) => ({
-          role: m.role,
-          content: m.content,
-          intent: m.role === 'user' ? m.intent : '',
-          citations: m.citations || [],
-          ...(m.role === 'assistant' ? { disclaimer: DISCLAIMER_TEXT } : {}),
-        }))
+        const history = (resp.messages || []).map(toUiMessage)
         setMessages(history.length ? [WELCOME, ...history] : [WELCOME])
       })
       .catch(() => setMessages([WELCOME]))
@@ -104,7 +135,7 @@ export default function PatientChat() {
   }
 
   // 切换回某个历史会话
-  const switchSession = (sid) => {
+  const switchSession = (sid: string) => {
     if (sending || sid === sessionId) { setSessionsPanel(null); return }
     localStorage.setItem('medirag_patient_session', sid)
     setSessionId(sid)
@@ -112,7 +143,7 @@ export default function PatientChat() {
     loadSessionMessages(sid)
   }
 
-  const send = async (e) => {
+  const send = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
     const text = input.trim()
     if (!text || sending) return
@@ -142,7 +173,7 @@ export default function PatientChat() {
     } catch (err) {
       setMessages((prev) => [
         ...prev,
-        { role: 'assistant', content: `抱歉，出了点问题：${err?.message || '请稍后再试'}`, error: true },
+        { role: 'assistant', content: `抱歉，出了点问题：${errorMessage(err)}`, error: true },
       ])
     } finally {
       setSending(false)
@@ -200,7 +231,7 @@ export default function PatientChat() {
                 </div>
               )
             }
-            const badge = m.intent ? INTENT_BADGES[m.intent] : null
+            const badge = isKnownIntent(m.intent) ? INTENT_BADGES[m.intent] : null
             return (
               <div key={i} className="msg-row bot">
                 <img className="msg-avatar bot-avatar" src={robotAvatar} alt="诊疗助手" />
@@ -211,7 +242,7 @@ export default function PatientChat() {
                     </div>
                   )}
                   <div className="msg-text">{m.content}</div>
-                  {m.citations?.length > 0 && (
+                  {(m.citations?.length || 0) > 0 && (
                     <div className="mt8">
                       <Citations citations={m.citations} />
                     </div>

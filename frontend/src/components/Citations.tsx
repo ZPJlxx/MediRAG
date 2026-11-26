@@ -1,4 +1,10 @@
-export default function Citations({ citations = [] }) {
+import type { Citation } from '../types'
+
+interface CitationsProps {
+  citations?: Citation[]
+}
+
+export default function Citations({ citations = [] }: CitationsProps) {
   if (!citations.length) {
     return <div className="citations"><div className="citations-title">📎 证据引用</div><div className="citation-empty">本阶段无知识库引用（结论基于模型医学常识或知识库未覆盖）</div></div>
   }
@@ -6,7 +12,7 @@ export default function Citations({ citations = [] }) {
     <div className="citations">
       <div className="citations-title">📎 证据引用 · {citations.length} 条</div>
       {citations.map((c, i) => (
-        <details className="citation-item" key={i}>
+        <details className="citation-item" key={`${c.source}-${c.location}-${i}`}>
           <summary className="cite-head" title={`${c.source} ${c.location}`}>
             <span className="cite-ref">[{i + 1}]</span>
             <span className="cite-source">《{c.source}》</span>

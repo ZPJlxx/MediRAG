@@ -1,12 +1,20 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   apiStartWorkflow,
   apiWorkflowStatus,
   apiSubmitLabResults,
   apiSubmitClarification,
   apiListHistory,
-} from '../api.js'
-import Citations from '../components/Citations.jsx'
+  errorMessage,
+} from '../api'
+import Citations from '../components/Citations'
+import type {
+  ClarifyAnswerItem,
+  InquiryStatusCode,
+  LabResultItem,
+  WorkflowHistoryItem,
+  WorkflowStatusResponse,
+} from '../types'
 
 const STEPS = [
   { key: 'created', label: '创建问诊' },
@@ -17,7 +25,7 @@ const STEPS = [
   { key: 'done', label: '完成' },
 ]
 
-function stepIndex(status) {
+function stepIndex(status: InquiryStatusCode): number {
   // main_status: 0创建 1症状 2待化验 3诊断 4治疗 5完成 6待补充信息 99失败
   // 6（等待补充问诊）仍处于症状分析前的补全阶段，映射到「创建问诊」之后、症状分析待启动
   if (status === 99) return 5
@@ -25,17 +33,25 @@ function stepIndex(status) {
   return status
 }
 
+const emptyLabRow = (): LabResultItem => ({
+  test_name: '',
+  result_value: '',
+  unit: '',
+  reference_range: '',
+  is_abnormal: false,
+})
+
 export default function Workspace() {
-  const [history, setHistory] = useState([])
+  const [history, setHistory] = useState<WorkflowHistoryItem[]>([])
   const [historyTotal, setHistoryTotal] = useState(0)
   const [historyPage, setHistoryPage] = useState(1)
   const [historyLoading, setHistoryLoading] = useState(true)
   const [historyError, setHistoryError] = useState('')
-  const [currentId, setCurrentId] = useState(null)
-  const [status, setStatus] = useState(null)
+  const [currentId, setCurrentId] = useState<number | null>(null)
+  const [status, setStatus] = useState<WorkflowStatusResponse | null>(null)
   // 轮询定时器/事件流连接用 ref 管理：state 会在闭包里捕获旧值，导致终态/切换记录后清理不掉
-  const pollTimerRef = useRef(null)
-  const eventSourceRef = useRef(null)
+  const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const eventSourceRef = useRef<EventSource | null>(null)
 
   // 表单
   const [patientName, setPatientName] = useState('')
@@ -48,11 +64,11 @@ export default function Workspace() {
   const [error, setError] = useState('')
 
   // 化验回填
-  const [labRows, setLabRows] = useState([{ test_name: '', result_value: '', unit: '', reference_range: '', is_abnormal: false }])
+  const [labRows, setLabRows] = useState<LabResultItem[]>([emptyLabRow()])
   const [submittingLab, setSubmittingLab] = useState(false)
 
   // 追问澄清回填（主诉模糊时系统暂停等待补答）
-  const [clarifyAnswers, setClarifyAnswers] = useState({})
+  const [clarifyAnswers, setClarifyAnswers] = useState<Record<string, string>>({})
   const [submittingClarify, setSubmittingClarify] = useState(false)
 
   const stopPolling = () => {
@@ -75,7 +91,7 @@ export default function Workspace() {
         setHistoryPage(page)
         setHistoryError('')
       })
-      .catch((e) => setHistoryError(e.message))
+      .catch((e) => setHistoryError(errorMessage(e)))
       .finally(() => setHistoryLoading(false))
   }
 
@@ -85,7 +101,7 @@ export default function Workspace() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const applyStatus = (s) => {
+  const applyStatus = (s: WorkflowStatusResponse) => {
     setStatus(s)
     if ([5, 99].includes(s.main_status)) {
       stopPolling()
@@ -93,7 +109,7 @@ export default function Workspace() {
     }
   }
 
-  const startFallbackPolling = (id) => {
+  const startFallbackPolling = (id: number) => {
     // SSE 不可用/断开时的降级路径：3s 轮询（与原实现一致）
     if (pollTimerRef.current) return
     const load = () => apiWorkflowStatus(id).then(applyStatus).catch(() => {})
@@ -101,7 +117,7 @@ export default function Workspace() {
     pollTimerRef.current = setInterval(load, 3000)
   }
 
-  const watchStatus = (id) => {
+  const watchStatus = (id: number) => {
     stopPolling()
     setCurrentId(id)
 
@@ -116,9 +132,9 @@ export default function Workspace() {
     const es = new EventSource(url)
     eventSourceRef.current = es
 
-    es.addEventListener('status', (e) => {
+    es.addEventListener('status', (e: MessageEvent<string>) => {
       try {
-        applyStatus(JSON.parse(e.data))
+        applyStatus(JSON.parse(e.data) as WorkflowStatusResponse)
       } catch { /* 单帧解析失败忽略，等下一帧 */ }
     })
     es.addEventListener('error', () => {
@@ -135,15 +151,25 @@ export default function Workspace() {
     })
   }
 
-  const start = async (e) => {
+  const start = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
     setError('')
+    // 与后端入参限制对齐，提交前给出中文提示（后端拒绝时只会返回笼统的「请求参数校验失败」）
+    const age = patientAge.trim() ? Number(patientAge) : null
+    if (symptoms.trim().length < 5) {
+      setError('症状描述至少写 5 个字，例如：近三天喉咙干痒、吞咽时疼痛')
+      return
+    }
+    if (age != null && (!Number.isInteger(age) || age < 0 || age > 150)) {
+      setError('年龄需为 0 到 150 的整数')
+      return
+    }
     setStarting(true)
     setStatus(null)
     try {
       const resp = await apiStartWorkflow({
         patient_name: patientName,
-        patient_age: patientAge ? Number(patientAge) : null,
+        patient_age: age,
         patient_gender: patientGender,
         allergy_history: allergies.split(/[,，、\s]+/).filter(Boolean),
         symptom_description: symptoms,
@@ -152,13 +178,14 @@ export default function Workspace() {
       watchStatus(resp.inquiry_record_id)
       loadHistory(historyPage)
     } catch (err) {
-      setError(err.message)
+      setError(errorMessage(err))
     } finally {
       setStarting(false)
     }
   }
 
   const submitLab = async () => {
+    if (currentId == null) return
     setSubmittingLab(true)
     setError('')
     try {
@@ -169,21 +196,21 @@ export default function Workspace() {
       }
       await apiSubmitLabResults(currentId, rows)
       watchStatus(currentId)
-      setLabRows([{ test_name: '', result_value: '', unit: '', reference_range: '', is_abnormal: false }])
+      setLabRows([emptyLabRow()])
     } catch (err) {
-      // 兜底：非 Error 抛出物（如对象）字符串化，避免界面显示 [object Object]
-      setError(typeof err?.message === 'string' ? err.message : JSON.stringify(err))
+      setError(errorMessage(err))
     } finally {
       setSubmittingLab(false)
     }
   }
 
   const submitClarify = async () => {
+    if (currentId == null) return
     setSubmittingClarify(true)
     setError('')
     try {
       const questions = status?.clarify_questions || []
-      const answers = questions
+      const answers: ClarifyAnswerItem[] = questions
         .map((q) => ({ question: q.question, answer: (clarifyAnswers[q.question] || '').trim() }))
         .filter((a) => a.answer)
       if (!answers.length) {
@@ -194,7 +221,7 @@ export default function Workspace() {
       setClarifyAnswers({})
       watchStatus(currentId)
     } catch (err) {
-      setError(typeof err?.message === 'string' ? err.message : JSON.stringify(err))
+      setError(errorMessage(err))
     } finally {
       setSubmittingClarify(false)
     }
@@ -232,7 +259,7 @@ export default function Workspace() {
           </div>
           <label className="field">症状描述
             <span className="control">
-              <textarea rows="4" value={symptoms} onChange={(e) => setSymptoms(e.target.value)}
+              <textarea rows={4} value={symptoms} onChange={(e) => setSymptoms(e.target.value)}
                 placeholder="例：患者男，52岁，近一个月头晕头痛，午后明显，测得诊室血压156/96mmHg，偶有心悸…" required />
             </span>
           </label>
@@ -275,7 +302,7 @@ export default function Workspace() {
                       <td className="muted">{r.created_at}</td>
                     </tr>
                   ))}
-                  {!history.length && <tr><td colSpan="4" className="muted">暂无记录</td></tr>}
+                  {!history.length && <tr><td colSpan={4} className="muted">暂无记录</td></tr>}
                 </tbody>
               </table>
             </div>
@@ -374,14 +401,14 @@ export default function Workspace() {
                       onChange={(e) => setLabRows(labRows.map((r, j) => j === i ? { ...r, unit: e.target.value } : r))} />
                     <input value={row.reference_range} placeholder="57-97"
                       onChange={(e) => setLabRows(labRows.map((r, j) => j === i ? { ...r, reference_range: e.target.value } : r))} />
-                    <input type="checkbox" style={{ width: 'auto' }} aria-label="标记为异常" checked={row.is_abnormal}
+                    <input type="checkbox" style={{ width: 'auto' }} aria-label="标记为异常" checked={Boolean(row.is_abnormal)}
                       onChange={(e) => setLabRows(labRows.map((r, j) => j === i ? { ...r, is_abnormal: e.target.checked } : r))} />
                     <button type="button" className="btn small danger" aria-label="删除此行" onClick={() => setLabRows(labRows.filter((_, j) => j !== i))}>×</button>
                   </div>
                 ))}
                 <div className="mt8">
                   <button type="button" className="btn secondary small"
-                    onClick={() => setLabRows([...labRows, { test_name: '', result_value: '', unit: '', reference_range: '', is_abnormal: false }])}>
+                    onClick={() => setLabRows([...labRows, emptyLabRow()])}>
                     + 添加项目
                   </button>{' '}
                   <button className="btn small" disabled={submittingLab} onClick={submitLab}>
@@ -401,10 +428,10 @@ export default function Workspace() {
                     {status.symptom_analysis.key_symptoms?.map((s) => <span key={s} className="chip">{s}</span>)}
                   </div>
                 </div>
-                {status.symptom_analysis.possible_diseases?.length > 0 && (
+                {(status.symptom_analysis.possible_diseases?.length || 0) > 0 && (
                   <div className="result-block">
                     <h4>可能疾病（按概率）</h4>
-                    {status.symptom_analysis.possible_diseases.map((d, i) => (
+                    {status.symptom_analysis.possible_diseases?.map((d, i) => (
                       <div key={i} className="disease-row">
                         <span style={{ width: 150 }}>{d.disease}</span>
                         <div className="disease-bar-bg"><div className="disease-bar" style={{ width: `${Math.min(d.probability, 100)}%` }} /></div>
@@ -428,11 +455,11 @@ export default function Workspace() {
                       <span className="prob">{v.support_score}分</span>
                     </div>
                     <div className="muted mt8">{v.rationale}</div>
-                    {v.matched_criteria?.length > 0 && (
-                      <div className="mt8" style={{ fontSize: 12 }}>✔ 符合依据：{v.matched_criteria.join('；')}</div>
+                    {(v.matched_criteria?.length || 0) > 0 && (
+                      <div className="mt8" style={{ fontSize: 12 }}>✔ 符合依据：{v.matched_criteria?.join('；')}</div>
                     )}
-                    {v.missing_information?.length > 0 && (
-                      <div className="mt8" style={{ fontSize: 12, color: 'var(--warning)' }}>缺口信息：{v.missing_information.join('；')}</div>
+                    {(v.missing_information?.length || 0) > 0 && (
+                      <div className="mt8" style={{ fontSize: 12, color: 'var(--warning)' }}>缺口信息：{v.missing_information?.join('；')}</div>
                     )}
                     <Citations citations={v.citations || []} />
                   </div>
@@ -446,17 +473,17 @@ export default function Workspace() {
                 <Citations citations={status.diagnosis_citations} />
                 <div className="result-block">
                   <h4>主诊断：{status.diagnosis.main_diagnosis}</h4>
-                  {status.diagnosis.diagnosis_basis?.length > 0 && (
+                  {(status.diagnosis.diagnosis_basis?.length || 0) > 0 && (
                     <ul style={{ paddingLeft: 18, lineHeight: 1.9 }}>
-                      {status.diagnosis.diagnosis_basis.map((b, i) => <li key={i}>{b}</li>)}
+                      {status.diagnosis.diagnosis_basis?.map((b, i) => <li key={i}>{b}</li>)}
                     </ul>
                   )}
                 </div>
-                {status.diagnosis.differential_diagnoses?.length > 0 && (
+                {(status.diagnosis.differential_diagnoses?.length || 0) > 0 && (
                   <div className="result-block">
                     <h4>鉴别诊断</h4>
                     <div className="chip-list">
-                      {status.diagnosis.differential_diagnoses.map((d, i) => <span key={i} className="chip">{d}</span>)}
+                      {status.diagnosis.differential_diagnoses?.map((d, i) => <span key={i} className="chip">{d}</span>)}
                     </div>
                   </div>
                 )}
@@ -467,14 +494,14 @@ export default function Workspace() {
               <div className="card">
                 <h3>③ 治疗建议</h3>
                 <Citations citations={status.treatment_citations} />
-                {status.treatment.medication_advice?.length > 0 && (
+                {(status.treatment.medication_advice?.length || 0) > 0 && (
                   <div className="result-block">
                     <h4>用药建议</h4>
                     <div className="table-wrap">
                       <table className="data">
                         <thead><tr><th>药物</th><th>用法用量</th><th>疗程</th><th>注意事项</th></tr></thead>
                         <tbody>
-                          {status.treatment.medication_advice.map((m, i) => (
+                          {status.treatment.medication_advice?.map((m, i) => (
                             <tr key={i}>
                               <td style={{ fontWeight: 600 }}>{m.drug_name}</td>
                               <td>{m.dosage}</td>
@@ -488,23 +515,23 @@ export default function Workspace() {
                   </div>
                 )}
                 <div className="row">
-                  {status.treatment.lifestyle_advice?.length > 0 && (
+                  {(status.treatment.lifestyle_advice?.length || 0) > 0 && (
                     <div className="result-block">
                       <h4>生活方式建议</h4>
-                      <ul style={{ paddingLeft: 18, lineHeight: 1.9 }}>{status.treatment.lifestyle_advice.map((s, i) => <li key={i}>{s}</li>)}</ul>
+                      <ul style={{ paddingLeft: 18, lineHeight: 1.9 }}>{status.treatment.lifestyle_advice?.map((s, i) => <li key={i}>{s}</li>)}</ul>
                     </div>
                   )}
-                  {status.treatment.follow_up_advice?.length > 0 && (
+                  {(status.treatment.follow_up_advice?.length || 0) > 0 && (
                     <div className="result-block">
                       <h4>随访建议</h4>
-                      <ul style={{ paddingLeft: 18, lineHeight: 1.9 }}>{status.treatment.follow_up_advice.map((s, i) => <li key={i}>{s}</li>)}</ul>
+                      <ul style={{ paddingLeft: 18, lineHeight: 1.9 }}>{status.treatment.follow_up_advice?.map((s, i) => <li key={i}>{s}</li>)}</ul>
                     </div>
                   )}
                 </div>
-                {status.treatment.warning_signals?.length > 0 && (
+                {(status.treatment.warning_signals?.length || 0) > 0 && (
                   <div className="result-block" style={{ borderLeft: '3px solid var(--danger)' }}>
                     <h4 style={{ color: 'var(--danger)' }}>⚠️ 警示信号</h4>
-                    <ul style={{ paddingLeft: 18, lineHeight: 1.9 }}>{status.treatment.warning_signals.map((s, i) => <li key={i}>{s}</li>)}</ul>
+                    <ul style={{ paddingLeft: 18, lineHeight: 1.9 }}>{status.treatment.warning_signals?.map((s, i) => <li key={i}>{s}</li>)}</ul>
                   </div>
                 )}
               </div>

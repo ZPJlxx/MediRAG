@@ -221,8 +221,8 @@ map_llm_citations(): ref 编号 → 真实 Citation（非法编号丢弃）
 
 ### 6.2 监控栈
 
-`monitoring/` 下是 Prometheus 抓取配置与 Grafana 预置（数据源 + 仪表盘 JSON），compose 用
-`monitoring` profile 隔离，`docker compose up -d` 不会带上它们：
+`monitoring/` 下是 Prometheus 抓取配置与 Grafana 预置（数据源 + 仪表盘 JSON），随 compose 默认启动
+（`docker compose up -d` 连同 MySQL/RabbitMQ/Qdrant 一次全部起来；只起监控用 `up -d prometheus grafana`）：
 
 ```
 monitoring/

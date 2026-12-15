@@ -100,8 +100,9 @@ MySQL 发布在宿主机 **3307**（容器内仍是 3306），不与本机可能
 **启动监控栈**（需先启动 Docker Desktop；后端照常在宿主机运行）：
 
 ```bash
-docker compose --profile monitoring up -d prometheus grafana   # 不带 --profile 时不会启动，不影响 MySQL/RabbitMQ
-docker compose --profile monitoring run --rm prometheus promtool check config /etc/prometheus/prometheus.yml
+docker compose up -d            # 监控栈随 MySQL/RabbitMQ/Qdrant 一次全部启动
+docker compose up -d prometheus grafana   # 只启动监控栈
+docker compose run --rm --entrypoint promtool prometheus check config /etc/prometheus/prometheus.yml   # 配置校验（Git Bash 下需加 MSYS_NO_PATHCONV=1）
 ```
 
 Prometheus 每 15 秒抓取 `host.docker.internal:8000/metrics`。打开 `http://localhost:9090/targets`，

@@ -1,7 +1,7 @@
 # ============================================================
 # MediRAG 监控：Prometheus 抓取配置
-# 启动：docker compose --profile monitoring up -d
-# 配置校验：docker compose --profile monitoring run --rm prometheus promtool check config /etc/prometheus/prometheus.yml
+# 启动：docker compose up -d（随 MySQL/RabbitMQ/Qdrant 一次全部启动）
+# 配置校验：docker compose run --rm --entrypoint promtool prometheus check config /etc/prometheus/prometheus.yml
 # ============================================================
 
 global:

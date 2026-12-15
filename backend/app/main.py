@@ -5,7 +5,9 @@
 - MediAgent-LLM 的 RabbitMQ 消费者按配置可选启动（dev 默认 HTTP 回传）
 """
 
+import os
 import threading
+import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -44,6 +46,27 @@ async def lifespan(app: FastAPI):
         f"db={'sqlite' if settings.is_sqlite else 'mysql'}, "
         f"rag={'on' if settings.medical_rag_enabled else 'off'}"
     )
+
+    # 冷启动预热：后台线程逐文件构建检索器（解析切分 + BM25 + 向量指纹校验），
+    # 让首个业务请求直接命中热索引（此前首次检索要同步承担全量构建，实测 300s+）。
+    # 预热失败仅告警不阻断——它只是性能优化，对应文件在首个检索时按原路径重试构建。
+    # pytest 内不起预热线程：TestClient 也会执行 lifespan，避免测试进程触发真实 embedding 调用
+    if settings.medical_rag_enabled and "PYTEST_CURRENT_TEST" not in os.environ:
+        def _preheat_indexes() -> None:
+            preheat_started = time.perf_counter()
+            from app.rag.knowledge_manager import knowledge_manager
+
+            for file_name in knowledge_manager.list_files():
+                file_started = time.perf_counter()
+                try:
+                    knowledge_manager.get_retriever(file_name)
+                except Exception as exc:
+                    logger.warning(f"索引预热失败（首个检索时将重试）: {file_name}: {exc}")
+                    continue
+                logger.info(f"索引预热完成: {file_name} ({time.perf_counter() - file_started:.1f}s)")
+            logger.info(f"知识库索引预热结束，总耗时 {time.perf_counter() - preheat_started:.1f}s")
+
+        threading.Thread(target=_preheat_indexes, name="rag-preheat", daemon=True).start()
 
     # 可选：RabbitMQ 化验结果消费者（prod 模式；失败不阻断启动，HTTP 回传始终可用）
     if settings.rabbitmq_enabled:

@@ -249,7 +249,8 @@ class KnowledgeManager:
                 return None
 
             loader = MyCustomLoader(file_path)
-            # 索引惰性构建（首次检索才触发），耗时可能到分钟级，单独计时
+            # 惰性构建兜底：正常情况由启动预热线程提前建好，请求触发的构建只发生在
+            # 新上传/预热失败/进程刚换 .env 指纹等场景，单独计时便于观测
             build_started = time.perf_counter()
             try:
                 retriever = create_indexes(
@@ -287,6 +288,10 @@ class KnowledgeManager:
         top_k = top_k or settings.rag_top_k
         merged: list[Document] = []
         seen: set[str] = set()
+
+        # 首查时运行时可能尚未初始化（_embeddings 为 None）：先确保就绪再取查询向量，
+        # 否则必然走"向量化失败"降级，退化为每个文件各调一次 embedding API（embed-once 失效）
+        self._ensure_runtime()
 
         query_vector = None
         try:

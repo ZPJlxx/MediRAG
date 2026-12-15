@@ -175,6 +175,8 @@ class MyCustomLoader(BaseLoader):
         )
         self._raw_file_text = None
         self._line_offsets = None
+        self._markdown_lines = None
+        self._md_nearest_headings = None
 
     def _get_raw_file_text(self):
         if self._raw_file_text is not None:
@@ -193,6 +195,32 @@ class MyCustomLoader(BaseLoader):
             offsets.append(position)
         self._line_offsets = offsets
         return offsets
+
+    def _get_markdown_lines(self):
+        """全文行列表（缓存）：切分 14MB 语料一次约 0.5s，逐 chunk 重做则是分钟级热点。"""
+        if self._markdown_lines is not None:
+            return self._markdown_lines
+        self._markdown_lines = self._get_raw_file_text().splitlines()
+        return self._markdown_lines
+
+    def _get_md_nearest_headings(self):
+        """每行（含本行）向上最近的 '#' 标题文本，无则 None。
+
+        一次正向扫描预计算成数组，逐 chunk O(1) 查询；此前每个 chunk 都重新
+        splitlines 全文再线性回溯，大库（万级 chunk × 十万行）上是分钟级热点。
+        """
+        if self._md_nearest_headings is not None:
+            return self._md_nearest_headings
+        lines = self._get_markdown_lines()
+        headings = [None] * len(lines)
+        current = None
+        for index in range(len(lines)):
+            line = lines[index].strip()
+            if line.startswith("#"):
+                current = line.lstrip("#").strip()
+            headings[index] = current
+        self._md_nearest_headings = headings
+        return headings
 
     def _build_line_range_label(self, document):
         start_index = document.metadata.get("start_index")
@@ -213,13 +241,9 @@ class MyCustomLoader(BaseLoader):
         if self.detected_type != FileType.MD:
             return line_label
 
-        markdown_lines = raw_text.splitlines()
-        heading_label = None
-        for line_number in range(min(start_line - 1, len(markdown_lines) - 1), -1, -1):
-            stripped_line = markdown_lines[line_number].strip()
-            if stripped_line.startswith("#"):
-                heading_label = stripped_line.lstrip("#").strip()
-                break
+        headings = self._get_md_nearest_headings()
+        line_index = min(start_line - 1, len(headings) - 1)
+        heading_label = headings[line_index] if line_index >= 0 else None
         if heading_label:
             return f"{heading_label} · {line_label}"
         return line_label

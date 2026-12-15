@@ -50,15 +50,15 @@ services:
       timeout: 5s
       retries: 5
 
-  # ---- 监控栈（可选，profile 隔离）----
-  # docker compose up -d            不会启动下面两个服务
-  # docker compose --profile monitoring up -d prometheus grafana   只启动监控
+  # ---- 监控栈（Prometheus + Grafana）----
+  # docker compose up -d                       连同 MySQL/RabbitMQ/Qdrant 一次全部启动
+  # docker compose up -d prometheus grafana    只启动监控
+  # docker compose up -d mysql                 只起需要的基础服务，不带上监控
   # 后端原生跑在宿主机时，容器经 host.docker.internal 抓取宿主机 8000 的 /metrics。
   # 配置与预置仪表盘在 ./monitoring/，改动后重启容器生效。
   prometheus:
     image: prom/prometheus:v3.17.0
     container_name: medirag-prometheus
-    profiles: ["monitoring"]
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
@@ -80,7 +80,6 @@ services:
   grafana:
     image: grafana/grafana:12.1.0
     container_name: medirag-grafana
-    profiles: ["monitoring"]
     ports:
       - "127.0.0.1:3000:3000"   # 只绑本机
     environment:

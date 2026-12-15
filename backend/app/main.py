@@ -105,7 +105,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# 可观测性：request-id 生成/透传 + 访问日志（放 CORS 内层，所有业务请求都覆盖）
+# 可观测性：request-id 生成/透传 + 访问日志
+# （add_middleware 后注册者在外层：此处位于 CORS 外层，所有业务请求都覆盖）
 from app.core.middleware import RequestIdMiddleware  # noqa: E402
 
 app.add_middleware(RequestIdMiddleware)
@@ -153,6 +154,25 @@ async def health():
     import datetime as dt
 
     return {"status": "healthy", "timestamp": dt.datetime.now().isoformat()}
+
+
+# ---------- Prometheus 指标 ----------
+# 中间件最后注册 = 最外层用户中间件：直接拿到未经 BaseHTTPMiddleware 转发的原始 ASGI 消息，
+# 流式响应（SSE）也能量到流的全程。路由表须在全部 router 注册之后构建。
+if settings.metrics_enabled:
+    from fastapi.responses import Response
+    from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+
+    from app.core.metrics import METRICS_PATH
+    from app.core.middleware import MetricsMiddleware, build_route_table
+
+    app.add_middleware(MetricsMiddleware, route_table=build_route_table(app))
+
+    @app.get(METRICS_PATH, include_in_schema=False)
+    def prometheus_metrics() -> Response:
+        # 用普通路由而不是 app.mount：Mount 会把 /metrics 307 重定向到 /metrics/。
+        # 同步函数：指标采集（含查库的等待数）在线程池里跑，不阻塞事件循环。
+        return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
 if __name__ == "__main__":

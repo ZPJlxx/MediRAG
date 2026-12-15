@@ -5,11 +5,13 @@
 """
 
 import hashlib
+import time
 
 from dashscope import TextReRank
 from langchain_community.embeddings import DashScopeEmbeddings
 from langchain_openai import OpenAIEmbeddings
 
+from app.core import metrics
 from app.core.config import settings
 
 
@@ -130,6 +132,8 @@ class DashScopeRerankV2:
         if not documents:
             return []
         docs = [getattr(doc, "page_content", "") for doc in documents]
+        # 失败在这里被静默回退（日志都不打），指标是观测 rerank 可用性的唯一手段
+        started = time.perf_counter()
         try:
             result = TextReRank.call(
                 model=self.model,
@@ -140,15 +144,18 @@ class DashScopeRerankV2:
                 api_key=self.api_key,
             )
         except Exception:
+            metrics.record_rerank("fallback", started)
             return documents
 
         if result is None or result.status_code != 200 or result.output is None:
+            metrics.record_rerank("fallback", started)
             return documents
 
         reranked = []
         for res in result.output.results:
-            if res.index < len(documents):
+            if res.index < len(docs):
                 reranked.append(documents[res.index])
+        metrics.record_rerank("success", started)
         return reranked
 
 

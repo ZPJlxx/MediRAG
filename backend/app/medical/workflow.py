@@ -17,9 +17,10 @@ import json
 import operator
 import sqlite3
 import threading
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from typing import Annotated, Any, TypedDict
+from typing import Annotated, Any, Callable, TypedDict
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.errors import GraphInterrupt
@@ -27,8 +28,10 @@ from langgraph.graph import END, StateGraph
 from langgraph.types import Command, Send, interrupt
 from loguru import logger
 
+from app.core import metrics
 from app.core.config import settings
 from app.core.database import SessionLocal
+from app.core.metrics import timed_stage
 from app.dao.medical import InquiryRecordDAO, ResultDAO, WorkflowEventDAO, safe_json_loads
 from app.models.entities import InquiryRecord
 from app.medical.agents.base import PatientKey
@@ -97,19 +100,24 @@ class MedicalWorkflow:
     def _build_workflow_graph(self):
         workflow = StateGraph(MedicalWorkflowState)
 
-        workflow.add_node("create_inquiry", self._create_inquiry_record)
-        workflow.add_node("check_clarification", self._check_clarification)
-        workflow.add_node("wait_for_clarification", self._wait_for_clarification)
-        workflow.add_node("symptom_analysis", self._perform_symptom_analysis)
-        workflow.add_node("check_lab_needed", self._check_lab_tests_needed)
-        workflow.add_node("wait_for_lab", self._wait_for_lab_results)
-        workflow.add_node("prepare_hypotheses", self._prepare_hypotheses)
-        workflow.add_node("verify_hypothesis", self._verify_hypothesis)
-        workflow.add_node("merge_verifications", self._merge_verifications)
-        workflow.add_node("diagnosis_analysis", self._perform_diagnosis_analysis)
-        workflow.add_node("treatment_advice", self._perform_treatment_advice)
-        workflow.add_node("complete_workflow", self._complete_workflow)
-        workflow.add_node("handle_error", self._handle_error)
+        nodes: dict[str, Callable] = {
+            "create_inquiry": self._create_inquiry_record,
+            "check_clarification": self._check_clarification,
+            "wait_for_clarification": self._wait_for_clarification,
+            "symptom_analysis": self._perform_symptom_analysis,
+            "check_lab_needed": self._check_lab_tests_needed,
+            "wait_for_lab": self._wait_for_lab_results,
+            "prepare_hypotheses": self._prepare_hypotheses,
+            "verify_hypothesis": self._verify_hypothesis,
+            "merge_verifications": self._merge_verifications,
+            "diagnosis_analysis": self._perform_diagnosis_analysis,
+            "treatment_advice": self._perform_treatment_advice,
+            "complete_workflow": self._complete_workflow,
+            "handle_error": self._handle_error,
+        }
+        for name, node in nodes.items():
+            # 节点体零改动：注册时统一包一层计时器（耗时 / 成败 / 中断指标）
+            workflow.add_node(name, timed_stage(name, node))
 
         workflow.set_entry_point("create_inquiry")
 
@@ -589,6 +597,7 @@ class MedicalWorkflow:
         return "continue"
 
     # ---------- 公共 API ----------
+    @metrics.tracked_run("start")
     def start_workflow(
         self,
         doctor_id: int,
@@ -600,6 +609,7 @@ class MedicalWorkflow:
         use_rag: bool = True,
     ) -> int:
         """启动工作流；若需化验则在 interrupt 处暂停并返回问诊记录 ID。"""
+        metrics.WORKFLOW_STARTED.inc()
         initial_state: MedicalWorkflowState = {
             "doctor_id": doctor_id,
             "patient_name": patient_name,
@@ -623,7 +633,10 @@ class MedicalWorkflow:
         inquiry_record_id = None
         # 并发闸门：拿不到槽位则阻塞排队（HTTP 层已在 to_thread，不占事件循环）；
         # 排队超上限直接失败，防止请求无限堆积
-        if not self._llm_slots.acquire(timeout=settings.workflow_queue_timeout_seconds):
+        wait_started = time.perf_counter()
+        acquired = self._llm_slots.acquire(timeout=settings.workflow_queue_timeout_seconds)
+        metrics.record_slot_wait(wait_started, acquired)
+        if not acquired:
             raise RuntimeError(
                 f"诊疗工作流排队超时（>{settings.workflow_queue_timeout_seconds}s），"
                 "当前并发已满，请稍后重试"
@@ -650,6 +663,7 @@ class MedicalWorkflow:
             session.close()
         return inquiry_record_id
 
+    @metrics.tracked_run("lab_results")
     def handle_lab_results(self, inquiry_record_id: int, lab_results: list[dict]):
         """化验结果回传：从数据库取 thread_id，恢复检查点继续诊断。"""
         session = SessionLocal()
@@ -665,7 +679,10 @@ class MedicalWorkflow:
             )
         config = {"configurable": {"thread_id": thread_id}}
         # 化验恢复同样过并发闸门（诊断+治疗两个 LLM 阶段）
-        if not self._llm_slots.acquire(timeout=settings.workflow_queue_timeout_seconds):
+        wait_started = time.perf_counter()
+        acquired = self._llm_slots.acquire(timeout=settings.workflow_queue_timeout_seconds)
+        metrics.record_slot_wait(wait_started, acquired)
+        if not acquired:
             raise ValueError(
                 f"工作流恢复排队超时（>{settings.workflow_queue_timeout_seconds}s），请稍后重试"
             )
@@ -677,6 +694,7 @@ class MedicalWorkflow:
         finally:
             self._llm_slots.release()
 
+    @metrics.tracked_run("clarify")
     def handle_clarification(self, inquiry_record_id: int, answers: list[dict]):
         """补充问答回传：恢复 wait_for_clarification 中断的工作流（照化验回填模式）。"""
         session = SessionLocal()
@@ -691,7 +709,10 @@ class MedicalWorkflow:
                 f"问诊记录 {inquiry_record_id} 无工作流线程（可能未暂停等待补充信息或已恢复过）"
             )
         config = {"configurable": {"thread_id": thread_id}}
-        if not self._llm_slots.acquire(timeout=settings.workflow_queue_timeout_seconds):
+        wait_started = time.perf_counter()
+        acquired = self._llm_slots.acquire(timeout=settings.workflow_queue_timeout_seconds)
+        metrics.record_slot_wait(wait_started, acquired)
+        if not acquired:
             raise ValueError(
                 f"工作流恢复排队超时（>{settings.workflow_queue_timeout_seconds}s），请稍后重试"
             )

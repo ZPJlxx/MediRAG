@@ -18,6 +18,7 @@ from loguru import logger
 from openai import OpenAI
 
 from app.core.config import settings
+from app.core.metrics import observe_llm_attempt, record_llm_result
 from app.rag.evidence import format_reference_block
 
 # LLM 调用韧性参数：单次超时 / 重试次数 / 重试退避基数
@@ -46,29 +47,39 @@ class LLMClient:
         )
         logger.info(f"医疗 LLM 网关就绪: provider={self.provider}, model={self.model}")
 
-    def _chat(self, system_prompt: str, user_prompt: str, temperature: float = 0.3) -> str:
+    def _chat(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.3,
+        operation: str = "chat",
+    ) -> str:
         """带超时与指数退避重试的对话调用。
 
         医疗工作流单次问诊串多次 LLM 调用，网关抖动若直接抛错会打断六分钟的
         诊疗流程；可重试的瞬时错误（限流/超时/5xx）在此消化，重试耗尽才上抛。
+        operation 为指标用的操作名（症状分析/诊断/治疗…），由各业务方法传入。
         """
         last_exc: Exception | None = None
         for attempt in range(1, LLM_MAX_RETRIES + 1):
             try:
-                response = self.client.chat.completions.create(
-                    model=self.model,
-                    messages=[
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": user_prompt},
-                    ],
-                    temperature=temperature,
-                    max_tokens=4000,
-                )
+                with observe_llm_attempt(operation, self.model) as observation:
+                    response = self.client.chat.completions.create(
+                        model=self.model,
+                        messages=[
+                            {"role": "system", "content": system_prompt},
+                            {"role": "user", "content": user_prompt},
+                        ],
+                        temperature=temperature,
+                        max_tokens=4000,
+                    )
+                    observation.record_usage(getattr(response, "usage", None))
                 break
             except Exception as exc:  # openai 的异常类型跨版本不稳定，宽捕获后按需重试
                 last_exc = exc
                 if attempt == LLM_MAX_RETRIES:
                     logger.error(f"LLM 调用失败（第 {attempt} 次重试后放弃）: {exc}")
+                    record_llm_result(operation, self.model, "error")
                     raise
                 backoff = LLM_RETRY_BACKOFF_BASE ** attempt
                 logger.warning(
@@ -76,6 +87,7 @@ class LLMClient:
                 )
                 time.sleep(backoff)
         else:  # for-break 不会走到这，防御性兜底
+            record_llm_result(operation, self.model, "error")
             raise last_exc or RuntimeError("LLM 调用失败")
 
         msg = response.choices[0].message
@@ -86,25 +98,32 @@ class LLMClient:
                 logger.warning(
                     f"模型返回空 content，reasoning_content 长度 {len(reasoning)}，可能 max_tokens 不足"
                 )
+            record_llm_result(operation, self.model, "empty")
             raise ValueError("模型返回空内容，请检查 max_tokens 或模型配置")
+        record_llm_result(operation, self.model, "success")
         return content
 
-    def _chat_messages(self, messages: list[dict], temperature: float = 0.3) -> str:
+    def _chat_messages(
+        self, messages: list[dict], temperature: float = 0.3, operation: str = "chat"
+    ) -> str:
         """多轮 messages 对话（患者聊天需要携带历史）；重试骨架与 _chat 一致。"""
         last_exc: Exception | None = None
         for attempt in range(1, LLM_MAX_RETRIES + 1):
             try:
-                response = self.client.chat.completions.create(
-                    model=self.model,
-                    messages=messages,
-                    temperature=temperature,
-                    max_tokens=4000,
-                )
+                with observe_llm_attempt(operation, self.model) as observation:
+                    response = self.client.chat.completions.create(
+                        model=self.model,
+                        messages=messages,
+                        temperature=temperature,
+                        max_tokens=4000,
+                    )
+                    observation.record_usage(getattr(response, "usage", None))
                 break
             except Exception as exc:
                 last_exc = exc
                 if attempt == LLM_MAX_RETRIES:
                     logger.error(f"LLM 调用失败（第 {attempt} 次重试后放弃）: {exc}")
+                    record_llm_result(operation, self.model, "error")
                     raise
                 backoff = LLM_RETRY_BACKOFF_BASE ** attempt
                 logger.warning(
@@ -112,12 +131,15 @@ class LLMClient:
                 )
                 time.sleep(backoff)
         else:
+            record_llm_result(operation, self.model, "error")
             raise last_exc or RuntimeError("LLM 调用失败")
 
         msg = response.choices[0].message
         content = msg.content or ""
         if not content.strip():
+            record_llm_result(operation, self.model, "empty")
             raise ValueError("模型返回空内容，请检查 max_tokens 或模型配置")
+        record_llm_result(operation, self.model, "success")
         return content
 
     # ---------- 三个业务方法 ----------
@@ -128,7 +150,11 @@ class LLMClient:
         reference_block: str = "",
     ) -> dict:
         prompt = self._build_symptom_prompt(symptom_description, patient_history, reference_block)
-        result = self._chat("你是一个专业的医疗AI助手，专门进行症状分析。回答必须基于参考资料并标注引用。", prompt)
+        result = self._chat(
+            "你是一个专业的医疗AI助手，专门进行症状分析。回答必须基于参考资料并标注引用。",
+            prompt,
+            operation="symptom_analysis",
+        )
         return self._parse_json_result(result, "症状分析")
 
     def analyze_diagnosis(
@@ -142,7 +168,11 @@ class LLMClient:
         prompt = self._build_diagnosis_prompt(
             symptom_analysis, lab_results, patient_history, reference_block, verification_block
         )
-        result = self._chat("你是一个专业的医疗AI助手，专门进行疾病诊断分析。回答必须基于参考资料并标注引用。", prompt)
+        result = self._chat(
+            "你是一个专业的医疗AI助手，专门进行疾病诊断分析。回答必须基于参考资料并标注引用。",
+            prompt,
+            operation="diagnosis",
+        )
         return self._parse_json_result(result, "诊断分析")
 
     def verify_hypothesis(
@@ -158,7 +188,11 @@ class LLMClient:
         prompt = self._build_hypothesis_prompt(
             disease, probability, symptom_description, key_symptoms, lab_results, reference_block
         )
-        result = self._chat("你是鉴别诊断核验专家，负责独立核验单个疾病假设，回答必须基于参考资料并标注引用。", prompt)
+        result = self._chat(
+            "你是鉴别诊断核验专家，负责独立核验单个疾病假设，回答必须基于参考资料并标注引用。",
+            prompt,
+            operation="hypothesis_verification",
+        )
         return self._parse_json_result(result, "假设核验")
 
     def suggest_treatment(
@@ -168,7 +202,11 @@ class LLMClient:
         reference_block: str = "",
     ) -> dict:
         prompt = self._build_treatment_prompt(diagnosis_result, allergy_history, reference_block)
-        result = self._chat("你是一个专业的医疗AI助手，专门提供治疗建议。回答必须基于参考资料并标注引用。", prompt)
+        result = self._chat(
+            "你是一个专业的医疗AI助手，专门提供治疗建议。回答必须基于参考资料并标注引用。",
+            prompt,
+            operation="treatment",
+        )
         return self._parse_json_result(result, "治疗建议")
 
     def check_symptom_sufficiency(
@@ -188,6 +226,7 @@ class LLMClient:
             "你是资深的门急诊问诊质控专家，负责判断症状主诉信息是否足够进入分析流程。",
             prompt,
             temperature=0.1,
+            operation="sufficiency_check",
         )
         parsed = self._parse_json_result(result, "症状充分性检查")
         # 归一化：LLM 偶发把 clarify_questions 略写成字符串数组，统一为 {dimension, question}
@@ -211,6 +250,7 @@ class LLMClient:
             "你是医疗对话系统的意图识别模块，只输出JSON，不输出任何其他内容。",
             prompt,
             temperature=0.1,
+            operation="intent_classification",
         )
         return self._parse_json_result(result, "意图识别")
 
@@ -228,7 +268,7 @@ class LLMClient:
         """
         prompt = self._build_patient_reply_prompt(intent, reference_block)
         chat_messages = [{"role": "system", "content": prompt}] + messages[-10:]
-        result = self._chat_messages(chat_messages, temperature=0.5)
+        result = self._chat_messages(chat_messages, temperature=0.5, operation="patient_reply")
         try:
             return self._parse_json_result(result, "患者聊天回复")
         except ValueError:

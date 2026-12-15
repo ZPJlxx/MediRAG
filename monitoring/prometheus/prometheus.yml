@@ -1,0 +1,24 @@
+# ============================================================
+# MediRAG 监控：Prometheus 抓取配置
+# 启动：docker compose --profile monitoring up -d
+# 配置校验：docker compose --profile monitoring run --rm prometheus promtool check config /etc/prometheus/prometheus.yml
+# ============================================================
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  # 后端原生运行在宿主机（127.0.0.1:8000）。Docker Desktop 下容器经 host.docker.internal 访问宿主机
+  # （compose 里已配 extra_hosts，Linux 引擎同样可用）。
+  # 后端改跑在同一 compose 网络的容器里时，把 target 换成服务名，如 "medirag-backend:8000"。
+  - job_name: medirag-backend
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["host.docker.internal:8000"]
+        labels:
+          service: medirag-backend
+
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

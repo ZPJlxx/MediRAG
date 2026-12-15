@@ -13,6 +13,7 @@ from collections import defaultdict, deque
 from fastapi import Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
+from app.core import metrics
 from app.core.database import get_db
 from app.models.entities import AlgorithmApiKey
 
@@ -35,6 +36,7 @@ class _SlidingWindowLimiter:
             while window and now - window[0] >= 1.0:
                 window.popleft()
             if len(window) >= qps:
+                metrics.record_rate_limit_rejection("api_key")
                 return False
             window.append(now)
             return True

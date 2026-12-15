@@ -7,7 +7,9 @@ services:
       MYSQL_DATABASE: medirag
       MYSQL_CHARSET: utf8mb4
     ports:
-      - "3306:3306"
+      # 宿主机 3307 → 容器 3306：不占用 3306，与本机已有的原生 MySQL 共存；
+      # backend/.env 的 DATABASE_URL 相应写 localhost:3307
+      - "3307:3306"
     volumes:
       - medirag-mysql-data:/var/lib/mysql
     command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
@@ -48,6 +50,53 @@ services:
       timeout: 5s
       retries: 5
 
+  # ---- 监控栈（可选，profile 隔离）----
+  # docker compose up -d            不会启动下面两个服务
+  # docker compose --profile monitoring up -d prometheus grafana   只启动监控
+  # 后端原生跑在宿主机时，容器经 host.docker.internal 抓取宿主机 8000 的 /metrics。
+  # 配置与预置仪表盘在 ./monitoring/，改动后重启容器生效。
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    container_name: medirag-prometheus
+    profiles: ["monitoring"]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --web.enable-lifecycle
+    ports:
+      - "127.0.0.1:9090:9090"   # 只绑本机：管理界面与查询 API 不对外暴露
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - medirag-prometheus-data:/prometheus
+    extra_hosts:
+      # Docker Desktop 自带 host.docker.internal；Linux 引擎需要这一行才有等价别名
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:9090/-/ready || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  grafana:
+    image: grafana/grafana:12.1.0
+    container_name: medirag-grafana
+    profiles: ["monitoring"]
+    ports:
+      - "127.0.0.1:3000:3000"   # 只绑本机
+    environment:
+      # 开发默认账号 admin / admin（首次登录会提示改密）；对外部署务必修改
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - medirag-grafana-data:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      - prometheus
+
 volumes:
   medirag-mysql-data:
   medirag-qdrant-data:
+  medirag-prometheus-data:
+  medirag-grafana-data:

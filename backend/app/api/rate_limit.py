@@ -12,6 +12,8 @@ from collections import defaultdict, deque
 
 from fastapi import HTTPException, Request
 
+from app.core import metrics
+
 
 class _WindowLimiter:
     def __init__(self) -> None:
@@ -25,6 +27,7 @@ class _WindowLimiter:
             while window and now - window[0] >= window_seconds:
                 window.popleft()
             if len(window) >= limit:
+                metrics.record_rate_limit_rejection(scope)
                 return False
             window.append(now)
             return True

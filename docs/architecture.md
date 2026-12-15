@@ -22,6 +22,7 @@
 │                                                                    │
 │  core/       config(pydantic-settings) · database(SQLAlchemy2.0)  │
 │              security(bcrypt+JWT) · logging(loguru)               │
+│              metrics(Prometheus 指标 + HTTP 中间件)   │
 │                                                                    │
 │  dao/ models/ schemas/ eval/                                       │
 └───────┬──────────────┬──────────────┬─────────────────────────────┘
@@ -151,6 +152,7 @@ map_llm_citations(): ref 编号 → 真实 Citation（非法编号丢弃）
 | RETRIEVAL_EMBEDDING_* / RETRIEVAL_RERANK_* | 检索侧模型（provider: dashscope/openai, disabled） |
 | MEDICAL_RAG_ENABLED / RAG_TOP_K | 全局 RAG 开关与证据条数（问诊级 use_rag 优先） |
 | RABBITMQ_ENABLED | 化验结果 MQ 异步回传（dev 关闭走 HTTP） |
+| METRICS_ENABLED | Prometheus 指标端点 `/metrics` 与 HTTP 指标中间件的开关（默认 true） |
 
 ## 五、关键设计取舍
 
@@ -180,3 +182,54 @@ map_llm_citations(): ref 编号 → 真实 Citation（非法编号丢弃）
 5. **Pydantic 校验前剥离 LLM 的 citations 声明**：LLM 返回的 `{ref, quote}`
    不是完整 Citation，校验后再由 map_llm_citations 映射
 6. **患者历史按姓名近似关联**：演示用途的最简实现，生产应换患者主键
+
+## 六、可观测性
+
+### 6.1 指标
+
+全部 `medirag_*` 指标集中定义在 `core/metrics.py`，业务代码只调用埋点助手（`observe_llm_attempt`、
+`timed_stage`、`record_*`），不直接碰指标对象。注册到默认 registry，由 `GET /metrics` 输出
+（`METRICS_ENABLED=false` 关闭）。
+
+| 层 | 指标 | 埋点位置 |
+|---|---|---|
+| HTTP | `http_requests_total{method,handler,status}` · `http_request_duration_seconds` · `http_requests_in_progress` | `MetricsMiddleware`（纯 ASGI，最外层） |
+| LLM | `llm_requests_total{operation,model,status}` · `llm_attempts_total` · `llm_attempt_duration_seconds` · `llm_tokens_total` · `llm_in_flight` | `llm_client._chat / _chat_messages`：逐次网关尝试 + 一次逻辑调用 |
+| RAG | `rag_queries_total{status}` · `rag_query_duration_seconds` · `rag_results` · `embedding_requests_total{kind,status}` · `rerank_requests_total{status}` · `rerank_duration_seconds` · `rag_index_builds_total` · `rag_index_build_duration_seconds` | `KnowledgeManager.search / get_retriever`、`VectorStoreBase._embed_batch`、`DashScopeRerankV2.compress_documents` |
+| Agent | `agent_runs_total{agent,status}` · `agent_evidence{agent}` | `BaseMedicalAgent.execute` |
+| 工作流 | `workflow_started_total` · `workflow_completed_total{status}` · `workflow_stage_duration_seconds{stage}` · `workflow_stage_runs_total{stage,status}` · `workflow_interrupts_total{type}` · `workflow_queue_wait_seconds` · `workflow_queue_waits_total{result}` · `workflow_in_flight{action}` · `workflow_waiting{reason}` | 节点注册时统一包 `timed_stage`；终态在 `InquiryRecordDAO.update_status` 记账；`workflow_waiting` 采集时查库 |
+| 护栏 | `rate_limit_rejections_total{scope}` · `errors_total{code}` · `sse_connections_active` · `patient_chat_total{intent,by_rule}` | 两个限流器、统一错误处理器、SSE 端点、患者端编排 |
+| 进程 | `process_cpu_seconds_total` · `process_memory_bytes` · `process_threads` · `system_cpu_ratio` · `system_memory_bytes` | psutil 采集器 |
+
+设计要点：
+
+- **按路由模板分组**：`handler` 标签来自 `app.openapi()["paths"]` 编成的匹配表
+  （`/api/workflow/42/status` → `/api/workflow/{inquiry_id}/status`），未匹配记 `unmatched`。
+  不读 `scope["route"]`——当前 FastAPI 的 `include_router` 是懒加载，那里拿到的是不带前缀的原始路由。
+  也绝不能落原始 URL：每个问诊 ID 都会变成一条新序列（标签基数爆炸），还会把业务标识带进监控系统
+- **纯 ASGI 而非 BaseHTTPMiddleware**：`call_next()` 在响应头发出时就返回，量不到 SSE 流的全程；
+  纯 ASGI 等最后一个 body 消息发出后才结算，且每请求少一层任务与内存流。
+  响应头未发出就结束（客户端断开 / 取消）按 499 记，不算服务端 5xx
+- **`/metrics` 是普通路由而不是 `app.mount`**：Mount 会把 `/metrics` 307 重定向到 `/metrics/`。
+  路由是同步函数，采集（含查库的 `workflow_waiting`）在线程池里跑，不阻塞事件循环
+- **`timed_stage` 必须保留原方法的注解与签名**：LangGraph 的 `add_node` 靠 `get_type_hints` /
+  `inspect.signature` 推断节点入参类型，所以用 `functools.wraps` 包装
+- **rerank 失败只有指标可见**：`compress_documents` 失败时静默回退原序，连日志都不打，
+  `rerank_requests_total{status="fallback"}` 是观测它的唯一手段
+- **进程内状态**：`--reload` 重启即清零；多 worker 部署需启用 `PROMETHEUS_MULTIPROC_DIR`。
+  `prometheus_client` 自带的 `process_*` 指标在 Windows 上为空，进程指标由 psutil 采集器补齐
+
+### 6.2 监控栈
+
+`monitoring/` 下是 Prometheus 抓取配置与 Grafana 预置（数据源 + 仪表盘 JSON），compose 用
+`monitoring` profile 隔离，`docker compose up -d` 不会带上它们：
+
+```
+monitoring/
+  prometheus/prometheus.yml                        每 15s 抓 host.docker.internal:8000/metrics
+  grafana/provisioning/datasources/prometheus.yml  数据源 uid=medirag-prometheus
+  grafana/provisioning/dashboards/provider.yml     仪表盘文件提供器（30s 自动重载）
+  grafana/dashboards/medirag-overview.json         预置仪表盘（6 行 58 面板）
+```
+
+启动与排障见 README「可观测性」一节。

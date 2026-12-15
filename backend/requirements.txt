@@ -50,6 +50,11 @@ python-docx>=1.1
 # 日志
 loguru>=0.7
 
+# 可观测性：Prometheus 指标（/metrics 端点 + HTTP 指标中间件 + 业务埋点，见 app/core/metrics.py）
+prometheus-client>=0.20
+# 进程 CPU/内存指标（prometheus_client 自带的 process_* 在 Windows 上为空；软依赖，未安装则不出该组指标）
+psutil>=5.9
+
 # 消息队列（可选，prod 模式化验结果异步回传）
 pika>=1.3
 

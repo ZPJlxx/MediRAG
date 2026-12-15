@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, get_current_user_sse
 from app.api.rate_limit import workflow_rate_limit
+from app.core import metrics
 from app.core.database import get_db
 from app.dao.medical import InquiryRecordDAO
 from app.medical.workflow import medical_workflow
@@ -196,6 +197,8 @@ async def stream_status_events(
         last_token: str | None = None
         last_fingerprint: str | None = None
         deadline = time.monotonic() + _SSE_MAX_LIFETIME_SECONDS
+        # 生成器开始迭代才计数、任何出口（终态/断开/到期）都回减，不会泄漏
+        metrics.SSE_CONNECTIONS.inc()
         try:
             while time.monotonic() < deadline:
                 # 专用轻量探针：一条聚合查询取变更令牌，令牌变了才全量组装快照，
@@ -227,6 +230,8 @@ async def stream_status_events(
         except asyncio.CancelledError:
             # 客户端断开（EventSource.close / 页面切换）会走到这里，静默退出
             raise
+        finally:
+            metrics.SSE_CONNECTIONS.dec()
 
     return StreamingResponse(
         event_stream(),

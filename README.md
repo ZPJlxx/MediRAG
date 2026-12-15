@@ -82,8 +82,43 @@ npm run dev                       # http://localhost:5173
 ```
 
 生产模式（可选）：`docker-compose up -d` 启动 MySQL + RabbitMQ，`.env` 中
-`DATABASE_URL=mysql+pymysql://root:medirag123@localhost:3306/medirag`、
+`DATABASE_URL=mysql+pymysql://root:medirag123@localhost:3307/medirag`、
 `RABBITMQ_ENABLED=true`（化验结果走 MQ 异步回传，HTTP 接口始终可用）。
+MySQL 发布在宿主机 **3307**（容器内仍是 3306），不与本机可能已有的 MySQL（默认 3306）冲突。
+
+## 可观测性（Prometheus + Grafana）
+
+后端内置 Prometheus 指标：HTTP 中间件统计每个接口的请求量 / 耗时 / 在途并发，并在 LLM 调用、RAG 检索、
+诊疗工作流、限流与错误处理处埋点。标签只用路由模板和枚举值，**不含问诊 ID、患者信息或原始 URL**。
+
+| 入口 | 地址 |
+|---|---|
+| 指标端点 | `http://127.0.0.1:8000/metrics` |
+| Prometheus | `http://localhost:9090`（仅本机） |
+| Grafana | `http://localhost:3000`，账号 `admin / admin`（首次登录提示改密）；仪表盘在 **MediRAG → MediRAG 概览** |
+
+**启动监控栈**（需先启动 Docker Desktop；后端照常在宿主机运行）：
+
+```bash
+docker compose --profile monitoring up -d prometheus grafana   # 不带 --profile 时不会启动，不影响 MySQL/RabbitMQ
+docker compose --profile monitoring run --rm prometheus promtool check config /etc/prometheus/prometheus.yml
+```
+
+Prometheus 每 15 秒抓取 `host.docker.internal:8000/metrics`。打开 `http://localhost:9090/targets`，
+`medirag-backend` 应为 **UP**；若是 `connection refused`，说明后端没启动或只监听了回环地址，
+给 uvicorn 加 `--host 0.0.0.0` 后重启后端。
+
+仪表盘共六块：**概览**（5xx 比例 / 延迟 P95 / LLM 失败率 / 工作流失败率 / 等待中的工作流）、
+**HTTP 接口**、**LLM 网关**（延迟、重试、token）、**RAG 检索**（延迟、证据条数、rerank 回退、索引构建耗时）、
+**诊疗工作流**（各阶段耗时、中断、排队）、**护栏与进程**（限流、意图分布、CPU / 内存）。
+
+几点说明：
+
+- `METRICS_ENABLED=false` 关闭 `/metrics`（容器部署绑 `0.0.0.0` 时该端点会对外暴露）。
+- 指标是进程内状态：`--reload` 重启后清零；多 worker 部署需启用 `PROMETHEUS_MULTIPROC_DIR`。
+- 改仪表盘直接编辑 `monitoring/grafana/dashboards/*.json`，约 30 秒后自动生效。
+- 没有 Docker 时同一套配置照样可用：原生运行 Prometheus 时把 `monitoring/prometheus/prometheus.yml`
+  里的 target 改成 `127.0.0.1:8000`，Grafana 数据源指向 `http://localhost:9090` 并导入同一个仪表盘 JSON。
 
 ## 使用流程
 

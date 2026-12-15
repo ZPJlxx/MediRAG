@@ -12,6 +12,7 @@
 import hashlib
 import shutil
 import threading
+import time
 from copy import deepcopy
 from pathlib import Path
 
@@ -20,6 +21,7 @@ from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 from loguru import logger
 
+from app.core import metrics
 from app.core.config import settings
 from app.rag.evidence import document_to_citation
 from app.rag.loader import SUPPORTED_KNOWLEDGE_SUFFIXES, MyCustomLoader
@@ -247,13 +249,20 @@ class KnowledgeManager:
                 return None
 
             loader = MyCustomLoader(file_path)
-            retriever = create_indexes(
-                collection_name,
-                loader,
-                self._embeddings,
-                embedding_fingerprint_value=status["embedding"]["fingerprint"],
-                reranker=self._reranker,
-            )
+            # 索引惰性构建（首次检索才触发），耗时可能到分钟级，单独计时
+            build_started = time.perf_counter()
+            try:
+                retriever = create_indexes(
+                    collection_name,
+                    loader,
+                    self._embeddings,
+                    embedding_fingerprint_value=status["embedding"]["fingerprint"],
+                    reranker=self._reranker,
+                )
+            except Exception:
+                metrics.record_index_build("error", build_started)
+                raise
+            metrics.record_index_build("ok", build_started)
             self._retrievers[collection_name] = retriever
             return retriever
 
@@ -264,6 +273,17 @@ class KnowledgeManager:
         embed-once：查询向量只算一次，透传给每个文件的向量检索器，
         避免 N 个文件 × 各自调用 embedding API。
         """
+        started = time.perf_counter()
+        try:
+            merged = self._search_core(query, top_k)
+        except Exception:
+            metrics.record_rag_query("error", started)
+            raise
+        # 没检索到证据不算失败（LLM 会降级为无参考作答），但单独计数以暴露检索质量问题
+        metrics.record_rag_query("ok" if merged else "empty", started, len(merged))
+        return merged
+
+    def _search_core(self, query: str, top_k: int | None) -> list[Document]:
         top_k = top_k or settings.rag_top_k
         merged: list[Document] = []
         seen: set[str] = set()
@@ -271,7 +291,9 @@ class KnowledgeManager:
         query_vector = None
         try:
             query_vector = self._embeddings.embed_query(query)
+            metrics.record_embedding("query", "success")
         except Exception as exc:
+            metrics.record_embedding("query", "error")
             logger.warning(f"查询向量化失败，各文件回退自行 embed: {exc}")
 
         # 文件间并发检索：各 collection 检索器相互独立（矩阵缓存/倒排懒加载均线程安全，

@@ -13,6 +13,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.core import metrics
+
 # ---- 错误码登记表（新增错误在此追加，保持前缀分域）----
 ERROR_CODES = {
     # 通用 0xxx
@@ -58,6 +60,7 @@ def _error_body(request: Request, code: str, message: str) -> dict:
 def register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(BizError)
     async def _biz_error_handler(request: Request, exc: BizError):
+        metrics.record_error(exc.error_code)
         return JSONResponse(
             status_code=exc.status_code,
             content=_error_body(request, exc.error_code, str(exc.detail)),
@@ -67,6 +70,7 @@ def register_error_handlers(app: FastAPI) -> None:
     async def _http_error_handler(request: Request, exc: HTTPException):
         # 既有路由仍用原生 HTTPException：透传 detail，配通用错误码前缀
         code = f"HTTP-{exc.status_code}"
+        metrics.record_error(code)
         return JSONResponse(
             status_code=exc.status_code,
             content=_error_body(request, code, str(exc.detail)),
@@ -78,6 +82,7 @@ def register_error_handlers(app: FastAPI) -> None:
         loc = ".".join(str(x) for x in first.get("loc", []))
         msg = f"{loc}: {first.get('msg', '参数无效')}" if loc else "参数无效"
         code, message = ERROR_CODES["VALIDATION_ERROR"]
+        metrics.record_error(code)
         return JSONResponse(
             status_code=422,
             content=_error_body(request, code, message) | {"detail": msg},
@@ -90,6 +95,7 @@ def register_error_handlers(app: FastAPI) -> None:
 
         logger.exception(f"未处理异常 {exc.__class__.__name__}: {exc}")
         code, message = ERROR_CODES["INTERNAL_ERROR"]
+        metrics.record_error(code)
         return JSONResponse(
             status_code=500,
             content=_error_body(request, code, message),

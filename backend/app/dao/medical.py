@@ -4,6 +4,7 @@ import json
 
 from sqlalchemy.orm import Session
 
+from app.core import metrics
 from app.models.entities import (
     AgentSessionHis,
     DiseaseDiagnosisResult,
@@ -43,6 +44,8 @@ class InquiryRecordDAO:
         record.main_status = status.value
         record.failed_reason = failed_reason[:500]
         session.commit()
+        if status in (InquiryStatus.COMPLETED, InquiryStatus.FAILED):
+            metrics.record_workflow_finished(status)
         return True
 
     @staticmethod

@@ -84,6 +84,11 @@ class Settings(BaseSettings):
     # 留空则用 local 嵌入式模式（数据落在 vector_store_dir/<指纹>/qdrant_local/）
     qdrant_url: str = ""
 
+    # ---- 可观测性 ----
+    # Prometheus 指标开关：关闭后不挂载 /metrics、不记录 HTTP 指标
+    # （业务埋点只是内存写入，不受影响）。容器部署绑 0.0.0.0 时 /metrics 会对外暴露，可关闭
+    metrics_enabled: bool = True
+
     # ---- 派生路径 ----
     @property
     def project_root(self) -> Path:

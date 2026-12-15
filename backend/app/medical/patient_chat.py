@@ -18,6 +18,7 @@ import uuid
 from loguru import logger
 
 from app.dao.medical import PatientChatDAO
+from app.core import metrics
 from app.core.database import SessionLocal
 from app.medical.intent import intent_classifier
 from app.medical.llm_client import llm_client
@@ -56,6 +57,7 @@ class PatientChatService:
         # 意图识别（规则快路径可零 LLM 成本短路）
         intent_result = intent_classifier.classify(message, history)
         intent = intent_result["intent"]
+        metrics.record_patient_chat(intent, intent_result["by_rule"])
         logger.info(
             f"[PATIENT_CHAT] session={session_key[:8]}… intent={intent}"
             f"{'(rule)' if intent_result['by_rule'] else '(llm)'}"

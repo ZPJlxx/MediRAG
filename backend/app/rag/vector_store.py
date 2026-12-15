@@ -30,6 +30,8 @@ from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 from loguru import logger
 
+from app.core import metrics
+
 BATCH_SIZE = 25  # DashScope embed_documents 单批上限
 # DashScope text-embedding-v3 输入上限 8192 token；中文约 1 字≈1 token，按字符截断留余量
 MAX_EMBED_CHARS = 6000
@@ -121,8 +123,19 @@ class VectorStoreBase:
             [_clip_for_embedding(t) for t in texts[start : start + BATCH_SIZE]]
             for start in range(0, len(texts), BATCH_SIZE)
         ]
+
+        def _embed_tracked(batch: list[str]) -> list[list[float]]:
+            # 指标埋点：串行与并发两条路径共用，保证 embedding 调用计数口径一致
+            try:
+                vectors = self.embedding_function.embed_documents(batch)
+            except Exception as exc:
+                metrics.record_embedding("batch", "throttled" if _is_throttling(exc) else "error")
+                raise
+            metrics.record_embedding("batch", "success")
+            return vectors
+
         if len(batches) <= 1:
-            return [v for b in batches for v in self.embedding_function.embed_documents(b)]
+            return [v for b in batches for v in _embed_tracked(b)]
 
         import os
 
@@ -140,7 +153,7 @@ class VectorStoreBase:
             throttled: list[int] = []
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 future_map = {
-                    pool.submit(self.embedding_function.embed_documents, batches[i]): i
+                    pool.submit(_embed_tracked, batches[i]): i
                     for i in pending
                 }
                 for future, index in future_map.items():

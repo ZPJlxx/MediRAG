@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from loguru import logger
 from sqlalchemy.orm import Session
 
+from app.core import metrics
 from app.core.config import settings
 from app.core.database import SessionLocal
 from app.dao.medical import AgentSessionDAO
@@ -69,6 +70,7 @@ class BaseMedicalAgent(ABC):
         session_record = None
         rag_enabled = False
         retrieval_query = ""
+        agent = self.agent_type.name.lower()  # 指标标签：symptom_analysis / diagnosis_analysis / ...
         try:
             retrieval_query = self.build_retrieval_query(request)
             # RAG 开关：问诊记录级 use_rag（A/B 评估用）优先，全局配置兜底
@@ -102,6 +104,7 @@ class BaseMedicalAgent(ABC):
                 except Exception as exc:
                     logger.warning(f"[{self.agent_type.name}] RAG 检索失败，降级为无参考模式: {exc}")
                     evidence = []
+            metrics.record_agent_evidence(agent, len(evidence))
             reference_block = format_reference_block(evidence)
 
             # 3. LLM 调用
@@ -137,10 +140,12 @@ class BaseMedicalAgent(ABC):
                 f"[{self.agent_type.name}] 完成，证据引用 {len(validated.citations)} 条，"
                 f"问询记录 {inquiry_record_id}"
             )
+            metrics.record_agent_run(agent, "success")
             return {"success": True, "session_id": session_record.id, "result": validated.model_dump()}
 
         except Exception as exc:
             logger.error(f"[{self.agent_type.name}] 失败: {exc}")
+            metrics.record_agent_run(agent, "failed")
             if session_record is not None:
                 AgentSessionDAO.update_result(
                     session=session,
